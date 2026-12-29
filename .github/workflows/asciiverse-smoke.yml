@@ -74,3 +74,5 @@ jobs:
           esac
           tar -xzf "dist/koikoi-$target.tar.gz" -C game
           python asciiverse/play-check.py game/koikoi
+
+# Registered on the default branch, asciiverse.

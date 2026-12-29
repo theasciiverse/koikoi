@@ -54,3 +54,5 @@ jobs:
             || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "Koi-Koi $TAG" \
                  --notes "Atsushi Nagase's hanafuda Koi-Koi against the computer (github.com/ngs/go-koikoi), now in English too, built for the Asciiverse catalog: one program for Linux, macOS and Windows, on x86-64 and ARM64. MIT license. Changes: see PATCHES.md."
           gh release upload "$TAG" dist/* -R "$GITHUB_REPOSITORY" --clobber
+
+# Registered on the default branch, asciiverse.
