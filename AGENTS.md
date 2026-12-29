@@ -1,51 +1,29 @@
-# koikoi
+# Koi-Koi (Asciiverse packaging)
 
-Go 製の TUI 花札こいこいゲーム（任天堂ルール準拠）。
-TUI フレームワークに `github.com/awesome-gocui/gocui` を使用。
+Atsushi Nagase's hanafuda Koi-Koi against the computer (Go, gocui on tcell, MIT),
+packaged for the Asciiverse catalog (id `koikoi`, kind `game`, genre `card`). Not
+our code: keep our changes small and separate, and list every one in PATCHES.md.
+Cards, scoring and the computer player stay as upstream made them.
 
-- リポジトリ: https://github.com/ngs/go-koikoi
-- モジュール: `go.ngs.io/koikoi`
+- `upstream` is github.com/ngs/go-koikoi (branch `master`; never push its tags);
+  ours is branch `asciiverse`, `origin` github.com/theasciiverse/koikoi.
+- Build: `go build -o out/koikoi .`; test: `go vet . && go test .`; all six
+  archives: `asciiverse/build.sh dist`.
+- The English is ours: `lang_en.go`, keyed by upstream's Japanese. After a merge
+  wrap new texts in `tr` or `trf` and run the tests: they name what is missing,
+  and what no longer fits 80x24.
+- `Yaku.Name`, `Card.Name` and `roundResult` stay Japanese inside; translate where
+  they are shown (`yakuTitle`, `DisplayFull`, `trResult`).
+- Play it by script: `python3 asciiverse/play-check.py out/koikoi` (its own scratch
+  folders, about half a minute). `asciiverse/table.py` reads the cards off the screen.
+- Settings and the saved game are in `$XDG_STATE_HOME/koikoi`. Scripted runs set a
+  scratch `HOME` and `XDG_STATE_HOME` in the same command.
+- Release: tag `v<version>+<date of upstream's last commit>-av.<n>`, push it.
+- Preview: `python3 asciiverse/record-preview.py out/koikoi`.
+- Catalog drafts: `asciiverse/koikoi.toml` and `.md`, copied to hub. On our page
+  they are "the common Japanese rules"; no company's name.
 
-## インストール
-
-### Go
-
-```bash
-go install go.ngs.io/koikoi@latest
-```
-
-### Homebrew
-
-```bash
-brew tap ngs/tap
-brew install ngs/tap/koikoi
-```
-
-## プロジェクト構成
-
-| ファイル | 概要 |
-|----------|------|
-| `main.go` | エントリポイント。CLI フラグ解析、設定・セーブデータ読込、UI 起動 |
-| `card.go` | Card 構造体、全48枚の定義、月・札種の定数 |
-| `yaku.go` | 役判定ロジック（任天堂ルール準拠、排他制御含む） |
-| `game.go` | Game 構造体、ラウンド管理、マッチング処理、得点計算 |
-| `cpu.go` | CPU AI（3段階の難易度: かんたん/ふつう/つよい） |
-| `ui.go` | gocui ベースの TUI。画面描画、キーバインド、ゲームフェーズ管理 |
-| `settings.go` | 設定の永続化（ラウンド数、難易度） |
-| `save.go` | ゲーム進捗のセーブ・ロード |
-
-## ルール
-
-花札こいこいのルール詳細は [docs/rules.md](docs/rules.md) を参照。
-
-## ビルドと実行
-
-```bash
-go build -o koikoi .
-./koikoi
-# 設定ディレクトリを指定する場合
-./koikoi -config /path/to/config
-```
+Upstream's notes on the code, unchanged:
 
 ## 開発上の注意
 
