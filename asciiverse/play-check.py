@@ -63,8 +63,10 @@ def whole_game():
     clicks = 0
     while game.phase() != "game-end":
         game.english()
-        if steps in (9, 22) and game.phase() not in ("cpu", "deal"):  # leave, come back
+        if steps in (9, 22):  # a busy machine may still be at the last key
+            time.sleep(1)
             game.settle()
+        if steps in (9, 22) and game.phase() not in ("cpu", "deal"):  # leave, come back
             before = [line for line in game.lines() if "/3" in line or "Cards left" in line]
             phase = game.phase()
             game.key("q")

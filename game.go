@@ -34,6 +34,8 @@ type Game struct {
 	// 親決めで引いた札（表示用）
 	PlayerDrawnCard *Card
 	CPUDrawnCard    *Card
+
+	CPUMoves []cpuMove // Asciiverse: the last move, see cpumove.go
 }
 
 // NewGame 新しいゲームを開始
@@ -83,6 +85,7 @@ func (g *Game) determineParent() {
 
 // StartRound ラウンド開始：シャッフルして配る
 func (g *Game) StartRound() {
+	g.CPUMoves = nil
 	// デッキ作成・シャッフル
 	g.Deck = make([]Card, len(AllCards))
 	copy(g.Deck, AllCards)

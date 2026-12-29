@@ -119,6 +119,14 @@ var english = map[string]string{
 	"画面を %d x %d 以上に広げてください": "Koi-Koi needs a window of %d x %d.",
 	"現在 %d x %d  (q: 終了)":    "This one is %d x %d.  (q: quit)",
 
+	// the CPU's last move
+	" 出し札: %s → 場へ":    " Played %s, left it",
+	" 出し札: %s → %sを獲得": " Played %s, took %s",
+	" めくり: %s → 場へ":    " Drew %s, left it",
+	" めくり: %s → %sを獲得": " Drew %s, took %s",
+	"%d枚":              "all %d",
+	"光札":               "a Bright", "種札": "an Animal", "短冊札": "a Ribbon", "カス札": "Chaff",
+
 	// history
 	"--- セーブデータを復元しました ---": "--- Saved game restored ---",
 	"--- 親決め ---":               "--- Who deals first? ---",

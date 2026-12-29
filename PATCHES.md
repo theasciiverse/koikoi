@@ -40,6 +40,9 @@ The cards, the scoring and the computer player are upstream's.
   longer reach the dialog under it.
 - **One card away** (`yaku.go`): Sanko and Ame-Shiko are no longer listed when the
   computer has the cards they need.
+- **The computer's last move** (`cpumove.go`, new): two lines under its hand say which
+  card it played, which it drew, and what each took. Upstream tells it only in the
+  history. The saved game keeps them.
 - Space does what Enter does, as upstream's README says.
 - The last line of the opening draw was outside its window.
 - **State folder** (`statedir.go`, new): settings and the saved game are in

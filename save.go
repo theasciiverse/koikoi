@@ -32,6 +32,8 @@ type SaveData struct {
 	PlayerPrev  []Yaku `json:"player_prev_yaku,omitempty"`
 	CPUPrev     []Yaku `json:"cpu_prev_yaku,omitempty"`
 	CPUNewYaku  []Yaku `json:"cpu_new_yaku,omitempty"`
+
+	CPUMoves []cpuMove `json:"cpu_moves,omitempty"`
 }
 
 func cardIDsFromSlice(cards []Card) []int {
@@ -70,6 +72,7 @@ func GameToSaveData(g *Game, difficulty Difficulty, logLines []string) SaveData 
 		NextParentIsPlayer: g.NextParentIsPlayer,
 		Difficulty:         difficulty,
 		LogLines:           logLines,
+		CPUMoves:           g.CPUMoves,
 	}
 }
 
@@ -89,6 +92,7 @@ func SaveDataToGame(sd *SaveData) *Game {
 		PlayerKoiKoi:       sd.PlayerKoiKoi,
 		CPUKoiKoi:          sd.CPUKoiKoi,
 		NextParentIsPlayer: sd.NextParentIsPlayer,
+		CPUMoves:           sd.CPUMoves,
 	}
 	return g
 }

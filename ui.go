@@ -275,7 +275,7 @@ func (u *UI) layout(g *gocui.Gui) error {
 	type R struct{ x0, y0, x1, y1 int }
 
 	rHeader := R{-1, -1, maxX, a.top}
-	rCPU := R{-1, a.top, leftW, a.top + 2 + 2*a.cpuPad}
+	rCPU := R{-1, a.top, leftW, a.top + 2 + a.moves + 2*a.cpuPad}
 	rField := R{-1, rCPU.y1, leftW, rCPU.y1 + 1 + a.fieldH + 2*a.fieldPad}
 	rHand := R{-1, rField.y1, leftW, a.bottom}
 
@@ -646,6 +646,11 @@ func (u *UI) drawCPU(g *gocui.Gui) {
 		line = trf(" 手札(%d枚): %s", n, strings.Repeat("[?] ", n))
 	}
 	fmt.Fprint(v, strings.Repeat("\n", u.table.cpuPad), line, "\n")
+	for i, m := range u.game.CPUMoves {
+		if i < u.table.moves {
+			fmt.Fprintln(v, m.line())
+		}
+	}
 }
 
 func (u *UI) drawField(g *gocui.Gui) {
@@ -1904,6 +1909,8 @@ func (u *UI) executeCPUTurn(g *gocui.Gui) error {
 	}
 	handCard, fieldChoice := CPUChooseHandCard(u.game, u.difficulty)
 	captured := u.game.PlayCard(handCard, fieldChoice, false)
+	u.game.CPUMoves = nil
+	u.game.noteCPUMove(handCard, captured, false)
 	if len(captured) > 0 {
 		u.addLog(trf("CPU: %s -> 獲得: %s", handCard.DisplayFull(), capturedNames(captured)))
 	} else {
@@ -1915,6 +1922,7 @@ func (u *UI) executeCPUTurn(g *gocui.Gui) error {
 		drawnMatches := u.game.MatchingFieldCards(drawn)
 		drawnFieldChoice := CPUChooseFieldCard(drawnMatches)
 		drawnCaptured := u.game.PlayDrawnCard(drawn, drawnFieldChoice, false)
+		u.game.noteCPUMove(drawn, drawnCaptured, true)
 		if len(drawnCaptured) > 0 {
 			u.addLog(trf("CPU山札: %s -> 獲得: %s", drawn.DisplayFull(), capturedNames(drawnCaptured)))
 		} else {

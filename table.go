@@ -21,6 +21,7 @@ type arrangement struct {
 	bottom   int  // row of the line above the status
 	leftW    int  // column of the line between left and right, plus one
 	boxed    bool // the header has its frame
+	moves    int  // lines for the CPU's last move
 	cpuPad   int  // blank lines above and below the CPU's hand
 	fieldPad int
 	handPad  int
@@ -75,6 +76,9 @@ func (u *UI) arrange(maxX, maxY int) arrangement {
 		}
 		spare -= rows
 		return true
+	}
+	for a.moves < 2 && grant(1) {
+		a.moves++
 	}
 	if grant(1) {
 		a.handPad = 1
