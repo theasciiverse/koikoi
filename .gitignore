@@ -7,3 +7,8 @@ profile.cov
 
 /koikoi
 /dist
+
+# Asciiverse packaging
+/out/
+/dist/
+__pycache__/
