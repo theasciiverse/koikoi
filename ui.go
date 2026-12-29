@@ -63,7 +63,7 @@ type UI struct {
 	showOptions   bool       // オプションポップアップ表示
 	showQuitConf  bool       // 終了確認ポップアップ表示
 	quitCursor    int        // 終了確認カーソル (0=はい, 1=いいえ)
-	optCursor     int        // オプション画面のカーソル位置 (0=ラウンド, 1=難易度, 2=ボタン行)
+	optCursor     int        // オプション画面のカーソル位置 (0=ラウンド, 1=難易度, 2=ボタン行, 3=言語)
 	optBtnCursor  int        // オプションボタンカーソル (0=キャンセル, 1=適用)
 	optRounds     int        // オプション: ラウンド数
 	optDifficulty Difficulty // オプション: 難易度
@@ -73,6 +73,15 @@ type UI struct {
 	// 親決めアニメーション
 	parentDetStep    int   // 0=プレイヤー札回転中, 1=CPU札表示中, 2=結果表示
 	parentDetDisplay *Card // 回転中に表示する札
+
+	// 画面配置・言語・記録
+	table       arrangement
+	sideLevel   int // how far the panels on the right had to be shortened so far
+	tooSmall    bool
+	helpPage    int
+	langFlag    string // --lang
+	phaseLogged bool
+	lastPhase   Phase
 
 	// 設定・保存パス
 	configDir    string
@@ -85,6 +94,7 @@ type UI struct {
 func NewUI() *UI {
 	return &UI{
 		logLines: nil,
+		table:    arrangement{leftW: 60, handPad: 1, fieldPad: 1},
 	}
 }
 
@@ -95,6 +105,14 @@ func (u *UI) Init(configDir string) {
 	u.savePath = filepath.Join(configDir, "game.json")
 	u.settings, _ = LoadSettings(u.settingsPath)
 	u.difficulty = u.settings.Difficulty
+	lang = defaultLang
+	if validLang(u.settings.Lang) {
+		lang = u.settings.Lang
+	}
+	if u.langFlag != "" {
+		u.setLang(u.langFlag)
+	}
+	session.Info("start", "lang", lang, "rounds", u.settings.Rounds, "level", u.difficulty)
 
 	if sd, err := LoadGame(u.savePath); err == nil {
 		u.restoreSave(&sd)
@@ -105,7 +123,9 @@ func (u *UI) Init(configDir string) {
 
 func (u *UI) restoreSave(sd *SaveData) {
 	u.game = SaveDataToGame(sd)
-	u.logLines = sd.LogLines
+	if sd.Lang == lang || (sd.Lang == "" && !inEnglish()) {
+		u.logLines = sd.LogLines
+	}
 	u.difficulty = sd.Difficulty
 	if u.game.Round > u.game.MaxRounds {
 		// 旧バージョンのセーブデータ（ゲーム終了状態）は破棄して新規開始
@@ -113,8 +133,9 @@ func (u *UI) restoreSave(sd *SaveData) {
 		u.newGame(u.settings.Rounds)
 		return
 	}
-	u.addLog("--- セーブデータを復元しました ---")
+	u.addLog(tr("--- セーブデータを復元しました ---"))
 	u.setInitialPhase()
+	u.restorePhase(sd)
 }
 
 func (u *UI) newGame(rounds int) {
@@ -130,12 +151,12 @@ func (u *UI) logParentDetermination() {
 	}
 	playerCard := u.game.PlayerDrawnCard
 	cpuCard := u.game.CPUDrawnCard
-	u.addLog("--- 親決め ---")
-	u.addLog(fmt.Sprintf("  あなた: %s  CPU: %s", playerCard.Name, cpuCard.Name))
+	u.addLog(tr("--- 親決め ---"))
+	u.addLog(trf("  あなた: %s  CPU: %s", playerCard.DisplayFull(), cpuCard.DisplayFull()))
 	if u.game.NextParentIsPlayer {
-		u.addLog("  → あなたが親（先攻）")
+		u.addLog(tr("  → あなたが親（先攻）"))
 	} else {
-		u.addLog("  → CPUが親（先攻）")
+		u.addLog(tr("  → CPUが親（先攻）"))
 	}
 }
 
@@ -147,7 +168,11 @@ func (u *UI) setInitialPhase() {
 }
 
 func (u *UI) addLog(msg string) {
+	session.Info("history", "text", msg)
 	ts := time.Now().Format("2006-01-02 15:04:05")
+	if inEnglish() {
+		ts = time.Now().Format("15:04:05")
+	}
 	u.logLines = append(u.logLines, fmt.Sprintf("[%s] %s", ts, msg))
 	if len(u.logLines) > 1000 {
 		u.logLines = u.logLines[len(u.logLines)-1000:]
@@ -155,8 +180,14 @@ func (u *UI) addLog(msg string) {
 }
 
 func (u *UI) autoSave() {
+	if u.phase == PhaseGameEnd {
+		return // 終わったゲームのセーブデータは削除済み
+	}
 	sd := GameToSaveData(u.game, u.difficulty, u.logLines)
-	_ = SaveGame(u.savePath, &sd)
+	u.savePhase(&sd)
+	if err := SaveGame(u.savePath, &sd); err != nil {
+		session.Error("game not saved", "path", u.savePath, "error", err)
+	}
 }
 
 func (u *UI) Run() error {
@@ -188,6 +219,7 @@ func (u *UI) roundName() string {
 
 func setOverlayTitle(g *gocui.Gui, name string, x0, y0, x1 int, title string) {
 	viewName := name + "_t"
+	title = tr(title)
 	w := cellWidth(title)
 	tx1 := min(x0+2+w, x1-1)
 	v, err := g.SetView(viewName, x0+1, y0-1, tx1, y0+1, 1)
@@ -230,35 +262,29 @@ func isWide(r rune) bool {
 func (u *UI) layout(g *gocui.Gui) error {
 	maxX, maxY := g.Size()
 
-	headerH := 6 // ヘッダー(内部: 空行+ボックス3行+空行)
-	statusH := 2 // ステータス(内部1行)
+	if maxX < minCols || maxY < minRows {
+		return u.layoutTooSmall(g, maxX, maxY)
+	}
+	u.tooSmall = false
+	_ = g.DeleteView("small")
 
-	// 左カラム(60%), 右カラム(40%)
-	leftW := maxX * 60 / 100
-	bodyTop := headerH
-	bodyBot := maxY - statusH
-
-	// 左カラム3分割: CPU(5行), 場札(5行), 手札(残り)
-	cpuLeftH := 5
-	fieldLeftH := 5
+	a := u.arrange(maxX, maxY)
+	u.table = a
+	leftW := a.leftW
 
 	type R struct{ x0, y0, x1, y1 int }
 
-	rHeader := R{-1, -1, maxX, headerH}
-	rCPU := R{-1, bodyTop - 1, leftW, bodyTop - 1 + cpuLeftH}
-	rField := R{-1, rCPU.y1 - 1, leftW, rCPU.y1 - 1 + fieldLeftH}
-	rHand := R{-1, rField.y1 - 1, leftW, bodyBot}
+	rHeader := R{-1, -1, maxX, a.top}
+	rCPU := R{-1, a.top, leftW, a.top + 2 + 2*a.cpuPad}
+	rField := R{-1, rCPU.y1, leftW, rCPU.y1 + 1 + a.fieldH + 2*a.fieldPad}
+	rHand := R{-1, rField.y1, leftW, a.bottom}
 
 	// 右カラムは獲得札の内容に応じて動的にサイズ変更
-	cpuCapLines := countCapturedGroups(u.game.CPUCaptured) + 2 // 前後空白行
-	cpuCapH := max(cpuCapLines+2, 4)                           // フレーム分
-	deckH := 5
+	rCpuCap := R{leftW - 1, a.top, maxX, a.top + 1 + len(a.cpuCap) + 2*a.sidePad}
+	rDeck := R{leftW - 1, rCpuCap.y1, maxX, rCpuCap.y1 + 1 + len(a.deck) + 2*a.sidePad}
+	rMyCap := R{leftW - 1, rDeck.y1, maxX, a.bottom}
 
-	rCpuCap := R{leftW - 1, bodyTop - 1, maxX, bodyTop - 1 + cpuCapH}
-	rDeck := R{leftW - 1, rCpuCap.y1 - 1, maxX, rCpuCap.y1 - 1 + deckH}
-	rMyCap := R{leftW - 1, rDeck.y1 - 1, maxX, bodyBot}
-
-	rStatus := R{-1, bodyBot - 1, maxX, maxY}
+	rStatus := R{-1, a.bottom, maxX, maxY}
 
 	// --- ヘッダー ---
 	if v, err := g.SetView("header", rHeader.x0, rHeader.y0, rHeader.x1, rHeader.y1, 0); err != nil {
@@ -342,6 +368,9 @@ func (u *UI) layout(g *gocui.Gui) error {
 	// --- 行動履歴ポップアップ ---
 	if u.showLog {
 		pw := maxX * 60 / 100
+		if inEnglish() {
+			pw = min(maxX-4, 100)
+		}
 		ph := maxY * 70 / 100
 		px0 := (maxX - pw) / 2
 		py0 := (maxY - ph) / 2
@@ -363,8 +392,8 @@ func (u *UI) layout(g *gocui.Gui) error {
 
 	// --- ヘルプポップアップ ---
 	if u.showHelp {
-		pw := 62
-		ph := 30
+		pw := helpW
+		ph := helpH
 		px0 := (maxX - pw) / 2
 		py0 := (maxY - ph) / 2
 		if v, err := g.SetView("help", px0, py0, px0+pw, py0+ph, 0); err != nil {
@@ -374,7 +403,7 @@ func (u *UI) layout(g *gocui.Gui) error {
 			v.Frame = true
 			v.FrameRunes = []rune{'━', '┃', '┏', '┓', '┗', '┛', '┏', '┓', '┏', '┗', '┏'}
 		}
-		setOverlayTitle(g, "help", px0, py0, px0+pw, " ヘルプ (?キーで閉じる) ")
+		setOverlayTitle(g, "help", px0, py0, px0+pw, trf(" ヘルプ %d/%d (?キーで閉じる) ", u.helpPage+1, len(helpPages())))
 		u.drawHelp(g)
 	} else {
 		_ = g.DeleteView("help")
@@ -383,7 +412,7 @@ func (u *UI) layout(g *gocui.Gui) error {
 
 	// --- オプションポップアップ ---
 	if u.showOptions {
-		pw := 44
+		pw := popW(44)
 		ph := 11
 		px0 := (maxX - pw) / 2
 		py0 := (maxY - ph) / 2
@@ -403,7 +432,7 @@ func (u *UI) layout(g *gocui.Gui) error {
 
 	// --- 終了確認ポップアップ ---
 	if u.showQuitConf {
-		pw := 46
+		pw := popW(46)
 		ph := 10
 		px0 := (maxX - pw) / 2
 		py0 := (maxY - ph) / 2
@@ -423,7 +452,7 @@ func (u *UI) layout(g *gocui.Gui) error {
 
 	// --- オプション適用確認ポップアップ ---
 	if u.showOptConf {
-		pw := 46
+		pw := popW(46)
 		ph := 10
 		px0 := (maxX - pw) / 2
 		py0 := (maxY - ph) / 2
@@ -443,7 +472,7 @@ func (u *UI) layout(g *gocui.Gui) error {
 
 	// --- こいこいポップアップ ---
 	if u.phase == PhaseKoiKoi {
-		pw := 44
+		pw := popW(44)
 		yakuCount := len(u.newYaku)
 		ph := 10 + yakuCount // header + yakus + total + buttons + footer
 		px0 := (maxX - pw) / 2
@@ -464,8 +493,8 @@ func (u *UI) layout(g *gocui.Gui) error {
 
 	// --- 親決めポップアップ ---
 	if u.phase == PhaseParentDetermination {
-		pw := 44
-		ph := 11
+		pw := popW(44)
+		ph := 12
 		px0 := (maxX - pw) / 2
 		py0 := (maxY - ph) / 2
 		if v, err := g.SetView("parentdet", px0, py0, px0+pw, py0+ph, 0); err != nil {
@@ -488,7 +517,7 @@ func (u *UI) layout(g *gocui.Gui) error {
 
 	// --- CPUこいこいポップアップ ---
 	if u.phase == PhaseCPUKoiKoi {
-		pw := 44
+		pw := popW(44)
 		yakuCount := len(u.cpuKoiKoiYaku)
 		ph := 10 + yakuCount
 		px0 := (maxX - pw) / 2
@@ -509,7 +538,7 @@ func (u *UI) layout(g *gocui.Gui) error {
 
 	// --- ラウンド終了ポップアップ ---
 	if u.phase == PhaseRoundEnd {
-		pw := 44
+		pw := popW(44)
 		ph := 11
 		px0 := (maxX - pw) / 2
 		py0 := (maxY - ph) / 2
@@ -529,7 +558,7 @@ func (u *UI) layout(g *gocui.Gui) error {
 
 	// --- ゲーム終了ポップアップ ---
 	if u.phase == PhaseGameEnd {
-		pw := 44
+		pw := popW(44)
 		ph := 13
 		px0 := (maxX - pw) / 2
 		py0 := (maxY - ph) / 2
@@ -547,10 +576,35 @@ func (u *UI) layout(g *gocui.Gui) error {
 		_ = g.DeleteView("gameend_t")
 	}
 
+	u.logState(maxX, maxY)
 	if u.phase == PhaseCPUTurn {
 		go u.doCPUTurn(g)
 	}
 
+	return nil
+}
+
+// layoutTooSmall asks for a bigger window instead of cutting the table off.
+func (u *UI) layoutTooSmall(g *gocui.Gui, maxX, maxY int) error {
+	u.tooSmall = true
+	var names []string
+	for _, v := range g.Views() {
+		if v.Name() != "small" {
+			names = append(names, v.Name())
+		}
+	}
+	for _, name := range names {
+		_ = g.DeleteView(name)
+	}
+	v, err := g.SetView("small", -1, -1, max(maxX, 1), max(maxY, 1), 0)
+	if err != nil && !errors.Is(err, gocui.ErrUnknownView) {
+		return err
+	}
+	v.Frame = false
+	v.Wrap = true
+	v.Clear()
+	fmt.Fprintln(v, trf("画面を %d x %d 以上に広げてください", minCols, minRows))
+	fmt.Fprintln(v, trf("現在 %d x %d  (q: 終了)", maxX, maxY))
 	return nil
 }
 
@@ -565,11 +619,15 @@ func (u *UI) drawHeader(g *gocui.Gui) {
 
 	m := Month((u.game.Round - 1) % 12)
 	leftText := fmt.Sprintf(" %s %d/%d ", m.OldName(), u.game.Round, u.game.MaxRounds)
-	rightText := fmt.Sprintf(" あなた %d文 / CPU %d文 ", u.game.PlayerScore, u.game.CPUScore)
+	rightText := trf(" あなた %d文 / CPU %d文 ", u.game.PlayerScore, u.game.CPUScore)
 
 	lw := cellWidth(leftText)
 	rw := cellWidth(rightText)
 
+	if !u.table.boxed {
+		fmt.Fprintf(v, " %s ┃ %s\n", leftText, rightText)
+		return
+	}
 	fmt.Fprintln(v)
 	fmt.Fprintf(v, "  ┏%s┳%s┓\n", strings.Repeat("━", lw), strings.Repeat("━", rw))
 	fmt.Fprintf(v, "  ┃%s┃%s┃\n", leftText, rightText)
@@ -582,13 +640,12 @@ func (u *UI) drawCPU(g *gocui.Gui) {
 		return
 	}
 	v.Clear()
-	backs := ""
-	for range u.game.CPUHand {
-		backs += "[??] "
+	n := len(u.game.CPUHand)
+	line := trf(" 手札(%d枚): %s", n, strings.Repeat("[??] ", n))
+	if cellWidth(line) > u.table.leftW {
+		line = trf(" 手札(%d枚): %s", n, strings.Repeat("[?] ", n))
 	}
-	fmt.Fprintln(v)
-	fmt.Fprintf(v, " 手札(%d枚): %s\n", len(u.game.CPUHand), backs)
-	fmt.Fprintln(v)
+	fmt.Fprint(v, strings.Repeat("\n", u.table.cpuPad), line, "\n")
 }
 
 func (u *UI) drawField(g *gocui.Gui) {
@@ -598,70 +655,54 @@ func (u *UI) drawField(g *gocui.Gui) {
 	}
 	v.Clear()
 
+	style := func(Card) string { return "" }
 	switch u.phase {
 	case PhasePlayerSelectField, PhasePlayerSelectFieldDraw:
-		var cards []string
-		for _, c := range u.game.Field {
-			isMatch := false
-			mIdx := 0
+		style = func(c Card) string {
 			for mi, m := range u.matchingCards {
 				if m.ID == c.ID {
-					isMatch = true
-					mIdx = mi
-					break
+					if mi == u.fieldCursor {
+						return ansiReverse
+					}
+					return ansiYellow
 				}
 			}
-			label := cardLabel(c)
-			switch {
-			case isMatch && mIdx == u.fieldCursor:
-				cards = append(cards, ansiReverse+label+ansiReset)
-			case isMatch:
-				cards = append(cards, ansiYellow+label+ansiReset)
-			default:
-				cards = append(cards, ansiDim+label+ansiReset)
-			}
+			return ansiDim
 		}
-		fmt.Fprintln(v)
-		fmt.Fprintln(v, " "+strings.Join(cards, " "))
 
 	case PhasePlayerSelectHand:
-		var matchIDs map[int]bool
 		if u.cursor < len(u.game.PlayerHand) {
-			hovered := u.game.PlayerHand[u.cursor]
-			matches := u.game.MatchingFieldCards(hovered)
-			matchIDs = make(map[int]bool)
-			for _, m := range matches {
-				matchIDs[m.ID] = true
+			month := u.game.PlayerHand[u.cursor].Month
+			style = func(c Card) string {
+				if c.Month == month {
+					return ansiYellow
+				}
+				return ""
 			}
-		}
-		var cards []string
-		for _, c := range u.game.Field {
-			label := cardLabel(c)
-			if matchIDs != nil && matchIDs[c.ID] {
-				cards = append(cards, ansiYellow+label+ansiReset)
-			} else {
-				cards = append(cards, label)
-			}
-		}
-		if len(cards) == 0 {
-			fmt.Fprintln(v, " (なし)")
-		} else {
-			fmt.Fprintln(v)
-			fmt.Fprintln(v, " "+strings.Join(cards, " "))
-		}
-
-	default:
-		var parts []string
-		for _, c := range u.game.Field {
-			parts = append(parts, cardLabel(c))
-		}
-		if len(parts) == 0 {
-			fmt.Fprintln(v, " (なし)")
-		} else {
-			fmt.Fprintln(v)
-			fmt.Fprintln(v, " "+strings.Join(parts, " "))
 		}
 	}
+
+	fmt.Fprint(v, strings.Repeat("\n", u.table.fieldPad))
+	slots := fieldSlots(u.game.Field, u.table.leftW-1)
+	if len(slots) == 0 {
+		fmt.Fprintln(v, tr(" (なし)"))
+		return
+	}
+	row := 0
+	for i, s := range slots {
+		if s.row > row || i == 0 {
+			if i > 0 {
+				fmt.Fprintln(v)
+			}
+			row = s.row
+		}
+		label := cardLabel(s.card)
+		if st := style(s.card); st != "" {
+			label = st + label + ansiReset
+		}
+		fmt.Fprint(v, " "+label)
+	}
+	fmt.Fprintln(v)
 }
 
 func (u *UI) drawHand(g *gocui.Gui, x0, y0, x1 int) {
@@ -671,108 +712,46 @@ func (u *UI) drawHand(g *gocui.Gui, x0, y0, x1 int) {
 	}
 	v.Clear()
 
-	switch u.phase {
-	case PhasePlayerSelectHand:
-		setOverlayTitle(g, "hand", x0, y0, x1, " 手札 ")
-		fmt.Fprintln(v)
-		for i, c := range u.game.PlayerHand {
-			matches := u.game.MatchingFieldCards(c)
-			matchInfo := ""
-			if len(matches) > 0 {
-				matchInfo = fmt.Sprintf(" (%d)", len(matches))
+	setOverlayTitle(g, "hand", x0, y0, x1, " 手札 ")
+	if u.phase == PhaseRoundEnd || u.phase == PhaseGameEnd {
+		return
+	}
+	fmt.Fprint(v, strings.Repeat("\n", u.table.handPad))
+	for i, c := range u.game.PlayerHand {
+		line := " " + handLine(c)
+		if u.phase == PhasePlayerSelectHand {
+			if n := len(u.game.MatchingFieldCards(c)); n > 0 {
+				line += fmt.Sprintf(" (%d)", n)
 			}
-			line := fmt.Sprintf(" %s %s%s", cardLabel(c), c.Name, matchInfo)
 			if i == u.cursor {
-				fmt.Fprintf(v, "%s%s%s\n", ansiReverse, line, ansiReset)
-			} else {
-				fmt.Fprintf(v, "%s\n", line)
+				line = ansiReverse + line + ansiReset
 			}
 		}
-
-	case PhasePlayerSelectField, PhasePlayerSelectFieldDraw:
-		setOverlayTitle(g, "hand", x0, y0, x1, " 手札 ")
+		fmt.Fprintln(v, line)
+	}
+	choosing := u.phase == PhasePlayerSelectField || u.phase == PhasePlayerSelectFieldDraw
+	if _, h := v.Size(); choosing && h >= u.table.handPad+len(u.game.PlayerHand)+2 {
 		fmt.Fprintln(v)
-		for _, c := range u.game.PlayerHand {
-			fmt.Fprintf(v, " %s %s\n", cardLabel(c), c.Name)
-		}
-		fmt.Fprintln(v)
-		fmt.Fprintln(v, "  Left/Right で場札を選択、Enterで決定")
-
-	case PhaseKoiKoi:
-		setOverlayTitle(g, "hand", x0, y0, x1, " 手札 ")
-		fmt.Fprintln(v)
-		for _, c := range u.game.PlayerHand {
-			fmt.Fprintf(v, " %s %s\n", cardLabel(c), c.Name)
-		}
-
-	case PhaseRoundEnd:
-		setOverlayTitle(g, "hand", x0, y0, x1, " 手札 ")
-
-	case PhaseGameEnd:
-		setOverlayTitle(g, "hand", x0, y0, x1, " 手札 ")
-
-	default:
-		setOverlayTitle(g, "hand", x0, y0, x1, " 手札 ")
-		fmt.Fprintln(v)
-		for _, c := range u.game.PlayerHand {
-			fmt.Fprintf(v, " %s %s\n", cardLabel(c), c.Name)
-		}
+		fmt.Fprintln(v, tr("  Left/Right で場札を選択、Enterで決定"))
 	}
 }
 
 func (u *UI) drawCpuCaptured(g *gocui.Gui) {
-	v, _ := g.View("cpucap")
-	if v == nil {
-		return
+	if v, _ := g.View("cpucap"); v != nil {
+		writePanel(v, u.table.cpuCap, u.table.sidePad)
 	}
-	v.Clear()
-	fmt.Fprintln(v)
-	writeCapturedDetail(v, u.game.CPUCaptured)
-	fmt.Fprintln(v)
 }
 
 func (u *UI) drawDeck(g *gocui.Gui) {
-	v, _ := g.View("deck")
-	if v == nil {
-		return
+	if v, _ := g.View("deck"); v != nil {
+		writePanel(v, u.table.deck, u.table.sidePad)
 	}
-	v.Clear()
-	fmt.Fprintln(v)
-	fmt.Fprintf(v, " 残り%d枚\n", len(u.game.Deck))
-	if u.phase == PhasePlayerSelectFieldDraw {
-		fmt.Fprintf(v, " 引いた札: %s\n", u.drawnCard.Display())
-	}
-	fmt.Fprintln(v)
 }
 
 func (u *UI) drawMyCaptured(g *gocui.Gui) {
-	v, _ := g.View("mycap")
-	if v == nil {
-		return
+	if v, _ := g.View("mycap"); v != nil {
+		writePanel(v, u.table.myCap, u.table.sidePad)
 	}
-	v.Clear()
-	fmt.Fprintln(v)
-	writeCapturedDetail(v, u.game.PlayerCaptured)
-
-	// リーチ表示
-	reaches := CheckReach(u.game.PlayerCaptured, u.game.CPUCaptured)
-	if len(reaches) > 0 {
-		fmt.Fprintln(v)
-		fmt.Fprintf(v, " %s── リーチ ──%s\n", ansiDim, ansiReset)
-		for _, r := range reaches {
-			if len(r.Missing) > 0 {
-				var names []string
-				for _, c := range r.Missing {
-					names = append(names, c.Name)
-				}
-				fmt.Fprintf(v, " %s%s: %s%s\n", ansiDim, r.Name, strings.Join(names, " / "), ansiReset)
-			} else {
-				fmt.Fprintf(v, " %s%s: あと1枚%s\n", ansiDim, r.Name, ansiReset)
-			}
-		}
-	}
-
-	fmt.Fprintln(v)
 }
 
 func (u *UI) drawLog(g *gocui.Gui) {
@@ -785,7 +764,11 @@ func (u *UI) drawLog(g *gocui.Gui) {
 	if len(u.logLines) > 50 {
 		start = len(u.logLines) - 50
 	}
+	w, _ := v.Size()
 	for _, l := range u.logLines[start:] {
+		if inEnglish() {
+			l = strings.Join(wrapWords(l, w, "           "), "\n")
+		}
 		fmt.Fprintln(v, l)
 	}
 }
@@ -796,34 +779,9 @@ func (u *UI) drawHelp(g *gocui.Gui) {
 		return
 	}
 	v.Clear()
-	fmt.Fprintln(v)
-	fmt.Fprintln(v, "  === 操作 ================================================")
-	fmt.Fprintln(v)
-	fmt.Fprintln(v, "  ↑/↓ 手札選択  ←/→ 場札選択  Enter 決定")
-	fmt.Fprintln(v, "  マウスクリック: 手札/場札/ボタンを直接選択")
-	fmt.Fprintln(v, "  l 行動履歴  ? ヘルプ  q 終了  Ctrl+C 強制終了")
-	fmt.Fprintln(v)
-	fmt.Fprintln(v, "  === 出来役一覧 ==========================================")
-	fmt.Fprintln(v)
-	fmt.Fprintln(v, "  五光　　　　　 10文  光札5枚")
-	fmt.Fprintln(v, "  四光　　　　　  8文  柳以外の光札4枚")
-	fmt.Fprintln(v, "  雨四光　　　　  7文  柳を含む光札4枚")
-	fmt.Fprintln(v, "  三光　　　　　  5文  柳以外の光札3枚")
-	fmt.Fprintln(v, "  花見で一杯　　  5文  桜に幕 + 菊に盃")
-	fmt.Fprintln(v, "  月見で一杯　　  5文  芒に月 + 菊に盃")
-	fmt.Fprintln(v, "  猪鹿蝶　　　　  5文  猪・鹿・蝶 (+1文/種札)")
-	fmt.Fprintln(v, "  赤短　　　　　  5文  松・梅・桜の短冊 (+1文/短冊)")
-	fmt.Fprintln(v, "  青短　　　　　  5文  牡丹・菊・紅葉の短冊 (+1文/短冊)")
-	fmt.Fprintln(v, "  赤短・青短重複 10文  赤短+青短 (+1文/短冊)")
-	fmt.Fprintln(v, "  タネ　　　　　  1文  種札5枚～ (+1文/枚)")
-	fmt.Fprintln(v, "  タン　　　　　  1文  短冊札5枚～ (+1文/枚)")
-	fmt.Fprintln(v, "  カス　　　　　  1文  カス札10枚～ (+1文/枚)")
-	fmt.Fprintln(v)
-	fmt.Fprintln(v, "  === 特殊ルール ==========================================")
-	fmt.Fprintln(v)
-	fmt.Fprintln(v, "  •7文以上で得点2倍")
-	fmt.Fprintln(v, "  •こいこい後に相手が上がると相手の得点2倍")
-	fmt.Fprintln(v)
+	pages := helpPages()
+	u.helpPage = min(u.helpPage, len(pages)-1)
+	fmt.Fprint(v, pages[u.helpPage])
 }
 
 func centerPadLabel(text string, width int, highlighted bool) string {
@@ -850,23 +808,23 @@ func (u *UI) drawOptions(g *gocui.Gui) {
 	}
 	v.Clear()
 
-	innerW := 42 // pw(44) - frame(2)
+	innerW := popW(42) // pw(44) - frame(2)
 
 	fmt.Fprintln(v)
 
 	// ラウンド数
-	roundsLabel := fmt.Sprintf("ラウンド数:  ◀ %d ▶", u.optRounds)
+	roundsLabel := u.roundsLabel()
 	fmt.Fprintln(v, centerPadLabel(roundsLabel, innerW, u.optCursor == 0))
 	fmt.Fprintln(v)
 
 	// 難易度
-	diffLabel := fmt.Sprintf("CPU難易度:   ◀ %s ▶", u.optDifficulty.Label())
+	diffLabel := u.levelLabel()
 	fmt.Fprintln(v, centerPadLabel(diffLabel, innerW, u.optCursor == 1))
 	fmt.Fprintln(v)
 
 	// キャンセル / 適用ボタン
-	cancelStr := labelCancel
-	applyStr := labelApply
+	cancelStr := tr(labelCancel)
+	applyStr := tr(labelApply)
 	if u.optCursor == 2 && u.optBtnCursor == 0 {
 		cancelStr = ansiReverse + cancelStr + ansiReset
 	}
@@ -874,12 +832,16 @@ func (u *UI) drawOptions(g *gocui.Gui) {
 		applyStr = ansiReverse + applyStr + ansiReset
 	}
 	btnLine := cancelStr + "    " + applyStr
-	btnW := cellWidth(labelCancel) + 4 + cellWidth(labelApply)
+	btnW := cellWidth(tr(labelCancel)) + 4 + cellWidth(tr(labelApply))
 	btnPad := max((innerW-btnW)/2, 0)
 	fmt.Fprintln(v, strings.Repeat(" ", btnPad)+btnLine)
 	fmt.Fprintln(v)
+
+	// 言語（すぐに切り替わる。ゲームはそのまま）
+	langLabel := trf("言語:  ◀ %s ▶", langNames[lang])
+	fmt.Fprintln(v, centerPadLabel(langLabel, innerW, u.optCursor == 3))
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("↑/↓:項目  ←/→:変更  Enter:決定", innerW))
+	fmt.Fprintln(v, centerPad(tr("↑/↓:項目  ←/→:変更  Enter:決定"), innerW))
 }
 
 func centerPad(text string, width int) string {
@@ -898,15 +860,15 @@ func (u *UI) drawQuitConf(g *gocui.Gui) {
 	}
 	v.Clear()
 
-	innerW := 44 // pw(46) - frame(2)
+	innerW := popW(44) // pw(46) - frame(2)
 
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("終了しますか？", innerW))
-	fmt.Fprintln(v, centerPad("(進捗は保存されます)", innerW))
+	fmt.Fprintln(v, centerPad(tr("終了しますか？"), innerW))
+	fmt.Fprintln(v, centerPad(tr("(進捗は保存されます)"), innerW))
 	fmt.Fprintln(v)
 
-	yesLabel := " はい "
-	noLabel := " いいえ "
+	yesLabel := tr(" はい ")
+	noLabel := tr(" いいえ ")
 	if u.quitCursor == 0 {
 		yesLabel = ansiReverse + yesLabel + ansiReset
 	}
@@ -915,12 +877,12 @@ func (u *UI) drawQuitConf(g *gocui.Gui) {
 	}
 	btnLine := yesLabel + "    " + noLabel
 	// ボタン部分のセルの幅（ANSIエスケープを除く）
-	btnW := cellWidth(" はい ") + 4 + cellWidth(" いいえ ")
+	btnW := cellWidth(tr(" はい ")) + 4 + cellWidth(tr(" いいえ "))
 	btnPad := max((innerW-btnW)/2, 0)
 	fmt.Fprintln(v, strings.Repeat(" ", btnPad)+btnLine)
 	fmt.Fprintln(v)
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("y:はい  n/q/Esc:いいえ  ←/→:選択", innerW))
+	fmt.Fprintln(v, centerPad(tr("y:はい  n/q/Esc:いいえ  ←/→:選択"), innerW))
 }
 
 func (u *UI) drawOptConf(g *gocui.Gui) {
@@ -930,15 +892,15 @@ func (u *UI) drawOptConf(g *gocui.Gui) {
 	}
 	v.Clear()
 
-	innerW := 44
+	innerW := popW(44)
 
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("設定を適用してゲームをリセットします", innerW))
-	fmt.Fprintln(v, centerPad("よろしいですか？", innerW))
+	fmt.Fprintln(v, centerPad(tr("設定を適用してゲームをリセットします"), innerW))
+	fmt.Fprintln(v, centerPad(tr("よろしいですか？"), innerW))
 	fmt.Fprintln(v)
 
-	yesLabel := " はい "
-	noLabel := " いいえ "
+	yesLabel := tr(" はい ")
+	noLabel := tr(" いいえ ")
 	if u.optConfCursor == 0 {
 		yesLabel = ansiReverse + yesLabel + ansiReset
 	}
@@ -946,12 +908,12 @@ func (u *UI) drawOptConf(g *gocui.Gui) {
 		noLabel = ansiReverse + noLabel + ansiReset
 	}
 	btnLine := yesLabel + "    " + noLabel
-	btnW := cellWidth(" はい ") + 4 + cellWidth(" いいえ ")
+	btnW := cellWidth(tr(" はい ")) + 4 + cellWidth(tr(" いいえ "))
 	btnPad := max((innerW-btnW)/2, 0)
 	fmt.Fprintln(v, strings.Repeat(" ", btnPad)+btnLine)
 	fmt.Fprintln(v)
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("←/→:選択  Enter:決定  Esc:戻る", innerW))
+	fmt.Fprintln(v, centerPad(tr("←/→:選択  Enter:決定  Esc:戻る"), innerW))
 }
 
 func (u *UI) drawKoiKoi(g *gocui.Gui) {
@@ -961,26 +923,26 @@ func (u *UI) drawKoiKoi(g *gocui.Gui) {
 	}
 	v.Clear()
 
-	innerW := 42 // pw(44) - frame(2)
+	innerW := popW(42) // pw(44) - frame(2)
 
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("*** 役が成立しました！ ***", innerW))
+	fmt.Fprintln(v, centerPad(tr("*** 役が成立しました！ ***"), innerW))
 	fmt.Fprintln(v)
 	for _, y := range u.newYaku {
-		fmt.Fprintln(v, centerPad(fmt.Sprintf("%s (%d文)", y.Name, y.Points), innerW))
+		fmt.Fprintln(v, centerPad(trf("%s (%d文)", yakuTitle(y.Name), y.Points), innerW))
 	}
 	fmt.Fprintln(v)
 	basePoints := TotalPoints(CheckYaku(u.game.PlayerCaptured))
 	finalScore := u.game.CalcFinalScore(true)
 	if finalScore != basePoints {
-		fmt.Fprintln(v, centerPad(fmt.Sprintf("合計: %d文 → %d文", basePoints, finalScore), innerW))
+		fmt.Fprintln(v, centerPad(trf("合計: %d文 → %d文", basePoints, finalScore), innerW))
 	} else {
-		fmt.Fprintln(v, centerPad(fmt.Sprintf("合計: %d文", basePoints), innerW))
+		fmt.Fprintln(v, centerPad(trf("合計: %d文", basePoints), innerW))
 	}
 	fmt.Fprintln(v)
 
-	koiLabel := " こいこい（続行） "
-	shoubuLabel := " 勝負（得点確定） "
+	koiLabel := tr(" こいこい（続行） ")
+	shoubuLabel := tr(" 勝負（得点確定） ")
 	if u.koikoiCursor == 0 {
 		koiLabel = ansiReverse + koiLabel + ansiReset
 	}
@@ -988,11 +950,11 @@ func (u *UI) drawKoiKoi(g *gocui.Gui) {
 		shoubuLabel = ansiReverse + shoubuLabel + ansiReset
 	}
 	btnLine := koiLabel + "  " + shoubuLabel
-	btnW := cellWidth(" こいこい（続行） ") + 2 + cellWidth(" 勝負（得点確定） ")
+	btnW := cellWidth(tr(" こいこい（続行） ")) + 2 + cellWidth(tr(" 勝負（得点確定） "))
 	btnPad := max((innerW-btnW)/2, 0)
 	fmt.Fprintln(v, strings.Repeat(" ", btnPad)+btnLine)
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("←/→:選択  Enter:決定", innerW))
+	fmt.Fprintln(v, centerPad(tr("←/→:選択  Enter:決定"), innerW))
 }
 
 func (u *UI) drawParentDetermination(g *gocui.Gui) {
@@ -1002,36 +964,36 @@ func (u *UI) drawParentDetermination(g *gocui.Gui) {
 	}
 	v.Clear()
 
-	innerW := 42
+	innerW := popW(42)
 
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("山札から札を引いて親を決めます", innerW))
+	fmt.Fprintln(v, centerPad(tr("山札から札を引いて親を決めます"), innerW))
 	fmt.Fprintln(v)
 
 	switch u.parentDetStep {
 	case 0:
 		// プレイヤーの札が回転中
-		displayCard := "？？？"
+		displayCard := tr("？？？")
 		if u.parentDetDisplay != nil {
-			displayCard = u.parentDetDisplay.Name
+			displayCard = u.parentDetDisplay.DisplayFull()
 		}
-		fmt.Fprintln(v, centerPad(fmt.Sprintf("あなた: %s", displayCard), innerW))
+		fmt.Fprintln(v, centerPad(trf("あなた: %s", displayCard), innerW))
 		fmt.Fprintln(v, centerPad("CPU:    ---", innerW))
 		fmt.Fprintln(v)
 		fmt.Fprintln(v, centerPad("", innerW))
 		fmt.Fprintln(v)
-		stopLabel := ansiReverse + " 止める " + ansiReset
-		stopW := cellWidth(" 止める ")
+		stopLabel := ansiReverse + tr(" 止める ") + ansiReset
+		stopW := cellWidth(tr(" 止める "))
 		stopPad := max((innerW-stopW)/2, 0)
 		fmt.Fprintln(v, strings.Repeat(" ", stopPad)+stopLabel)
 		fmt.Fprintln(v)
-		fmt.Fprintln(v, centerPad("Enter:止める", innerW))
+		fmt.Fprintln(v, centerPad(tr("Enter:止める"), innerW))
 	case 1:
 		// CPUの札を表示中（ディレイ後に結果へ）
-		fmt.Fprintln(v, centerPad(fmt.Sprintf("あなた: %s", u.game.PlayerDrawnCard.Name), innerW))
-		displayCard := "？？？"
+		fmt.Fprintln(v, centerPad(trf("あなた: %s", u.game.PlayerDrawnCard.DisplayFull()), innerW))
+		displayCard := tr("？？？")
 		if u.parentDetDisplay != nil {
-			displayCard = u.parentDetDisplay.Name
+			displayCard = u.parentDetDisplay.DisplayFull()
 		}
 		fmt.Fprintln(v, centerPad(fmt.Sprintf("CPU:    %s", displayCard), innerW))
 		fmt.Fprintln(v)
@@ -1042,13 +1004,13 @@ func (u *UI) drawParentDetermination(g *gocui.Gui) {
 		fmt.Fprintln(v, centerPad("", innerW))
 	default:
 		// 結果表示
-		fmt.Fprintln(v, centerPad(fmt.Sprintf("あなた: %s", u.game.PlayerDrawnCard.Name), innerW))
-		fmt.Fprintln(v, centerPad(fmt.Sprintf("CPU:    %s", u.game.CPUDrawnCard.Name), innerW))
+		fmt.Fprintln(v, centerPad(trf("あなた: %s", u.game.PlayerDrawnCard.DisplayFull()), innerW))
+		fmt.Fprintln(v, centerPad(fmt.Sprintf("CPU:    %s", u.game.CPUDrawnCard.DisplayFull()), innerW))
 		fmt.Fprintln(v)
 		if u.game.NextParentIsPlayer {
-			fmt.Fprintln(v, centerPad("→ あなたが親（先攻）です", innerW))
+			fmt.Fprintln(v, centerPad(tr("→ あなたが親（先攻）です"), innerW))
 		} else {
-			fmt.Fprintln(v, centerPad("→ CPUが親（先攻）です", innerW))
+			fmt.Fprintln(v, centerPad(tr("→ CPUが親（先攻）です"), innerW))
 		}
 		fmt.Fprintln(v)
 		okLabel := ansiReverse + "  OK  " + ansiReset
@@ -1056,7 +1018,7 @@ func (u *UI) drawParentDetermination(g *gocui.Gui) {
 		okPad := max((innerW-okW)/2, 0)
 		fmt.Fprintln(v, strings.Repeat(" ", okPad)+okLabel)
 		fmt.Fprintln(v)
-		fmt.Fprintln(v, centerPad("Enter:続ける", innerW))
+		fmt.Fprintln(v, centerPad(tr("Enter:続ける"), innerW))
 	}
 }
 
@@ -1067,17 +1029,17 @@ func (u *UI) drawCPUKoiKoi(g *gocui.Gui) {
 	}
 	v.Clear()
 
-	innerW := 42
+	innerW := popW(42)
 
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("*** CPUがこいこいしました ***", innerW))
+	fmt.Fprintln(v, centerPad(tr("*** CPUがこいこいしました ***"), innerW))
 	fmt.Fprintln(v)
 	for _, y := range u.cpuKoiKoiYaku {
-		fmt.Fprintln(v, centerPad(fmt.Sprintf("%s (%d文)", y.Name, y.Points), innerW))
+		fmt.Fprintln(v, centerPad(trf("%s (%d文)", yakuTitle(y.Name), y.Points), innerW))
 	}
 	fmt.Fprintln(v)
 	basePoints := TotalPoints(CheckYaku(u.game.CPUCaptured))
-	fmt.Fprintln(v, centerPad(fmt.Sprintf("合計: %d文", basePoints), innerW))
+	fmt.Fprintln(v, centerPad(trf("合計: %d文", basePoints), innerW))
 	fmt.Fprintln(v)
 
 	okLabel := ansiReverse + "  OK  " + ansiReset
@@ -1085,7 +1047,7 @@ func (u *UI) drawCPUKoiKoi(g *gocui.Gui) {
 	okPad := max((innerW-okW)/2, 0)
 	fmt.Fprintln(v, strings.Repeat(" ", okPad)+okLabel)
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("Enter:閉じる", innerW))
+	fmt.Fprintln(v, centerPad(tr("Enter:閉じる"), innerW))
 }
 
 func (u *UI) drawRoundEnd(g *gocui.Gui) {
@@ -1095,22 +1057,22 @@ func (u *UI) drawRoundEnd(g *gocui.Gui) {
 	}
 	v.Clear()
 
-	innerW := 42 // pw(44) - frame(2)
+	innerW := popW(42) // pw(44) - frame(2)
 
 	// ラウンド番号は Round-1 (finishRound で既にインクリメント済み)
 	roundNum := u.game.Round - 1
 	m := Month((roundNum - 1) % 12)
 
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad(fmt.Sprintf("第%d局 (%s) 終了", roundNum, m.OldName()), innerW))
+	fmt.Fprintln(v, centerPad(trf("第%d局 (%s) 終了", roundNum, m.OldName()), innerW))
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad(u.roundResult, innerW))
+	fmt.Fprintln(v, centerPad(trResult(u.roundResult), innerW))
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad(fmt.Sprintf("あなた: %d文  CPU: %d文", u.game.PlayerScore, u.game.CPUScore), innerW))
+	fmt.Fprintln(v, centerPad(trf("あなた: %d文  CPU: %d文", u.game.PlayerScore, u.game.CPUScore), innerW))
 	fmt.Fprintln(v)
 
 	nextM := Month((u.game.Round - 1) % 12)
-	btnLabel := fmt.Sprintf(" 次の月へ（%s） ", nextM.OldName())
+	btnLabel := trf(" 次の月へ（%s） ", nextM.OldName())
 	btnW := cellWidth(btnLabel)
 	btnPad := max((innerW-btnW)/2, 0)
 	fmt.Fprintln(v, strings.Repeat(" ", btnPad)+ansiReverse+btnLabel+ansiReset)
@@ -1123,20 +1085,20 @@ func (u *UI) drawGameEnd(g *gocui.Gui) {
 	}
 	v.Clear()
 
-	innerW := 42 // pw(44) - frame(2)
+	innerW := popW(42) // pw(44) - frame(2)
 
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad(fmt.Sprintf("あなた: %d文  CPU: %d文", u.game.PlayerScore, u.game.CPUScore), innerW))
+	fmt.Fprintln(v, centerPad(trf("あなた: %d文  CPU: %d文", u.game.PlayerScore, u.game.CPUScore), innerW))
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad(u.gameResult, innerW))
+	fmt.Fprintln(v, centerPad(tr(u.gameResult), innerW))
 	fmt.Fprintln(v)
 
 	// ラウンド結果
-	fmt.Fprintln(v, centerPad(u.roundResult, innerW))
+	fmt.Fprintln(v, centerPad(trResult(u.roundResult), innerW))
 	fmt.Fprintln(v)
 
-	restartLabel := " 1月から "
-	quitLabel := " 終了する "
+	restartLabel := tr(" 1月から ")
+	quitLabel := tr(" 終了する ")
 	if u.gameEndCursor == 0 {
 		restartLabel = ansiReverse + restartLabel + ansiReset
 	}
@@ -1144,11 +1106,11 @@ func (u *UI) drawGameEnd(g *gocui.Gui) {
 		quitLabel = ansiReverse + quitLabel + ansiReset
 	}
 	btnLine := restartLabel + "    " + quitLabel
-	btnW := cellWidth(" 1月から ") + 4 + cellWidth(" 終了する ")
+	btnW := cellWidth(tr(" 1月から ")) + 4 + cellWidth(tr(" 終了する "))
 	btnPad := max((innerW-btnW)/2, 0)
 	fmt.Fprintln(v, strings.Repeat(" ", btnPad)+btnLine)
 	fmt.Fprintln(v)
-	fmt.Fprintln(v, centerPad("←/→:選択  Enter:決定", innerW))
+	fmt.Fprintln(v, centerPad(tr("←/→:選択  Enter:決定"), innerW))
 }
 
 func (u *UI) applyOptions() error {
@@ -1164,7 +1126,7 @@ func (u *UI) applyOptions() error {
 	// ゲームリセット
 	u.game = NewGame(u.settings.Rounds)
 	u.logLines = nil
-	u.addLog(fmt.Sprintf("--- 設定変更: %dラウンド / %s ---", u.settings.Rounds, u.difficulty.Label()))
+	u.addLog(trf("--- 設定変更: %dラウンド / %s ---", u.settings.Rounds, u.difficulty.Label()))
 	u.cursor = 0
 	u.showOptions = false
 	u.showOptConf = false
@@ -1184,28 +1146,28 @@ func (u *UI) drawStatus(g *gocui.Gui) {
 	case PhaseParentDetermination:
 		switch u.parentDetStep {
 		case 0:
-			fmt.Fprint(v, " Enter/Click: 止める")
+			fmt.Fprint(v, tr(" Enter/Click: 止める"))
 		case 1:
-			fmt.Fprint(v, " CPUの札を引いています...")
+			fmt.Fprint(v, tr(" CPUの札を引いています..."))
 		default:
-			fmt.Fprint(v, " Enter/Click: 続ける")
+			fmt.Fprint(v, tr(" Enter/Click: 続ける"))
 		}
 	case PhasePlayerSelectHand:
-		fmt.Fprint(v, " Up/Down/Click: 選択 | Enter: 決定 | o: オプション | ?: ヘルプ | q: 終了")
+		fmt.Fprint(v, tr(" Up/Down/Click: 選択 | Enter: 決定 | o: オプション | ?: ヘルプ | q: 終了"))
 	case PhasePlayerSelectField, PhasePlayerSelectFieldDraw:
-		fmt.Fprint(v, " Left/Right/Click: 場札選択 | Enter: 決定")
+		fmt.Fprint(v, tr(" Left/Right/Click: 場札選択 | Enter: 決定"))
 	case PhaseKoiKoi:
-		fmt.Fprint(v, " Left/Right/Click: 選択 | Enter: 決定")
+		fmt.Fprint(v, tr(" Left/Right/Click: 選択 | Enter: 決定"))
 	case PhaseCPUKoiKoi:
 		fmt.Fprint(v, " Enter/Click: OK")
 	case PhaseCPUTurn:
-		fmt.Fprint(v, " CPUが考え中...")
+		fmt.Fprint(v, tr(" CPUが考え中..."))
 	case PhaseRoundEnd:
-		fmt.Fprint(v, " Enter/Click: 次の月へ")
+		fmt.Fprint(v, tr(" Enter/Click: 次の月へ"))
 	case PhaseGameEnd:
-		fmt.Fprint(v, " Left/Right/Click: 選択 | Enter: 決定")
+		fmt.Fprint(v, tr(" Left/Right/Click: 選択 | Enter: 決定"))
 	default:
-		fmt.Fprint(v, " Enter: 続行")
+		fmt.Fprint(v, tr(" Enter: 続行"))
 	}
 }
 
@@ -1221,51 +1183,8 @@ var capturedGroups = []struct {
 	{"カス", Kasu},
 }
 
-func writeCapturedDetail(v *gocui.View, cards []Card) {
-	if len(cards) == 0 {
-		fmt.Fprintln(v, " (なし)")
-		return
-	}
-	yakus := CheckYaku(cards)
-	if len(yakus) > 0 {
-		parts := ""
-		for _, y := range yakus {
-			parts += fmt.Sprintf(" %s[%s %d文]%s", ansiYellow, y.Name, y.Points, ansiReset)
-		}
-		fmt.Fprintln(v, parts)
-	}
-	for _, gr := range capturedGroups {
-		filtered := filterByType(cards, gr.typ)
-		if len(filtered) == 0 {
-			continue
-		}
-		var names []string
-		for _, c := range filtered {
-			names = append(names, c.Name)
-		}
-		fmt.Fprintf(v, " %s(%d): %s\n", gr.label, len(filtered), strings.Join(names, " / "))
-	}
-}
-
-func countCapturedGroups(cards []Card) int {
-	n := 0
-	for _, gr := range capturedGroups {
-		if len(filterByType(cards, gr.typ)) > 0 {
-			n++
-		}
-	}
-	yakus := CheckYaku(cards)
-	if len(yakus) > 0 {
-		n++
-	}
-	if n == 0 {
-		n = 1
-	}
-	return n
-}
-
 func cardLabel(c Card) string {
-	return fmt.Sprintf("[%s:%s]", c.Month.String(), typeSymbols[c.Type])
+	return c.Display()
 }
 
 // ---- キーバインド ----
@@ -1285,12 +1204,13 @@ func (u *UI) setKeybindings(g *gocui.Gui) error {
 		{gocui.KeyArrowLeft, u.handleLeft},
 		{gocui.KeyArrowRight, u.handleRight},
 		{gocui.KeyEnter, u.handleEnter},
+		{gocui.KeySpace, u.handleEnter},
 		{gocui.KeyEsc, u.handleEsc},
 		{'y', u.handleYes},
 		{'n', u.handleNo},
 	}
 	for _, b := range bindings {
-		if err := g.SetKeybinding("", b.key, gocui.ModNone, b.handler); err != nil {
+		if err := g.SetKeybinding("", b.key, gocui.ModNone, logged(b.key, b.handler)); err != nil {
 			return err
 		}
 	}
@@ -1310,9 +1230,10 @@ func (u *UI) setKeybindings(g *gocui.Gui) error {
 		{"quitconf", u.handleQuitConfClick},
 		{"options", u.handleOptionsClick},
 		{"optconf", u.handleOptConfClick},
+		{"help", u.handleHelpClick},
 	}
 	for _, b := range mouseBindings {
-		if err := g.SetKeybinding(b.viewName, gocui.MouseLeft, gocui.ModNone, b.handler); err != nil {
+		if err := g.SetKeybinding(b.viewName, gocui.MouseLeft, gocui.ModNone, logged("click "+b.viewName, b.handler)); err != nil {
 			return err
 		}
 	}
@@ -1324,6 +1245,10 @@ func quit(_ *gocui.Gui, _ *gocui.View) error {
 }
 
 func (u *UI) handleQuit(_ *gocui.Gui, _ *gocui.View) error {
+	if u.tooSmall {
+		u.autoSave()
+		return gocui.ErrQuit
+	}
 	if u.showOptConf {
 		u.showOptConf = false
 		return nil
@@ -1404,6 +1329,7 @@ func (u *UI) handleToggleHelp(_ *gocui.Gui, _ *gocui.View) error {
 		return nil
 	}
 	u.showHelp = !u.showHelp
+	u.helpPage = 0
 	return nil
 }
 
@@ -1451,7 +1377,7 @@ func (u *UI) handleDown(_ *gocui.Gui, _ *gocui.View) error {
 		return nil
 	}
 	if u.showOptions {
-		if u.optCursor < 2 {
+		if u.optCursor < 3 {
 			u.optCursor++
 		}
 		return nil
@@ -1492,6 +1418,8 @@ func (u *UI) handleLeft(_ *gocui.Gui, _ *gocui.View) error {
 			if u.optBtnCursor > 0 {
 				u.optBtnCursor--
 			}
+		case 3: // 言語
+			u.setLang(langEN)
 		}
 		return nil
 	}
@@ -1500,6 +1428,9 @@ func (u *UI) handleLeft(_ *gocui.Gui, _ *gocui.View) error {
 			u.quitCursor--
 		}
 		return nil
+	}
+	if u.showHelp && u.helpPage > 0 {
+		u.helpPage--
 	}
 	if u.showLog || u.showHelp {
 		return nil
@@ -1548,6 +1479,8 @@ func (u *UI) handleRight(_ *gocui.Gui, _ *gocui.View) error {
 			if u.optBtnCursor < 1 {
 				u.optBtnCursor++
 			}
+		case 3: // 言語
+			u.setLang(langJA)
 		}
 		return nil
 	}
@@ -1556,6 +1489,9 @@ func (u *UI) handleRight(_ *gocui.Gui, _ *gocui.View) error {
 			u.quitCursor++
 		}
 		return nil
+	}
+	if u.showHelp && u.helpPage < len(helpPages())-1 {
+		u.helpPage++
 	}
 	if u.showLog || u.showHelp {
 		return nil
@@ -1578,6 +1514,9 @@ func (u *UI) handleRight(_ *gocui.Gui, _ *gocui.View) error {
 }
 
 func (u *UI) handleEnter(g *gocui.Gui, _ *gocui.View) error {
+	if u.tooSmall {
+		return nil
+	}
 	if u.showQuitConf {
 		if u.quitCursor == 0 {
 			// はい → 保存して終了
@@ -1657,7 +1596,7 @@ func (u *UI) onParentDeterminationOK(g *gocui.Gui) error {
 		// 結果表示後 → ゲーム開始
 		u.logParentDetermination()
 		u.game.StartRound()
-		u.addLog(fmt.Sprintf("--- %s 開始 ---", u.roundName()))
+		u.addLog(trf("--- %s 開始 ---", u.roundName()))
 		u.cursor = 0
 		if u.game.IsPlayerTurn {
 			u.phase = PhasePlayerSelectHand
@@ -1683,13 +1622,13 @@ func (u *UI) onSelectHand(g *gocui.Gui) error {
 		u.matchingCards = matches
 		u.fieldCursor = 0
 		u.phase = PhasePlayerSelectField
-		u.addLog(fmt.Sprintf("%sを出す - 取る札を選んでください", handCard.Name))
+		u.addLog(trf("%sを出す - 取る札を選んでください", handCard.DisplayFull()))
 	} else {
 		captured := u.game.PlayCard(handCard, nil, true)
 		if len(captured) > 0 {
-			u.addLog(fmt.Sprintf("%s -> 獲得: %s", handCard.Name, capturedNames(captured)))
+			u.addLog(trf("%s -> 獲得: %s", handCard.DisplayFull(), capturedNames(captured)))
 		} else {
-			u.addLog(fmt.Sprintf("%s を場に出しました", handCard.Name))
+			u.addLog(trf("%s を場に出しました", handCard.DisplayFull()))
 		}
 		u.cursor = 0
 		u.doPlayerDraw(g)
@@ -1700,7 +1639,7 @@ func (u *UI) onSelectHand(g *gocui.Gui) error {
 func (u *UI) onSelectFieldForHand(g *gocui.Gui) error {
 	chosen := u.matchingCards[u.fieldCursor]
 	captured := u.game.PlayCard(u.playedCard, &chosen, true)
-	u.addLog(fmt.Sprintf("獲得: %s", capturedNames(captured)))
+	u.addLog(trf("獲得: %s", capturedNames(captured)))
 	u.cursor = 0
 	u.doPlayerDraw(g)
 	return nil
@@ -1719,13 +1658,13 @@ func (u *UI) doPlayerDraw(g *gocui.Gui) {
 		u.matchingCards = matches
 		u.fieldCursor = 0
 		u.phase = PhasePlayerSelectFieldDraw
-		u.addLog(fmt.Sprintf("山札: %s - 取る札を選んでください", drawn.Name))
+		u.addLog(trf("山札: %s - 取る札を選んでください", drawn.DisplayFull()))
 	} else {
 		captured := u.game.PlayDrawnCard(drawn, nil, true)
 		if len(captured) > 0 {
-			u.addLog(fmt.Sprintf("山札: %s -> 獲得: %s", drawn.Name, capturedNames(captured)))
+			u.addLog(trf("山札: %s -> 獲得: %s", drawn.DisplayFull(), capturedNames(captured)))
 		} else {
-			u.addLog(fmt.Sprintf("山札: %s -> 場に置きました", drawn.Name))
+			u.addLog(trf("山札: %s -> 場に置きました", drawn.DisplayFull()))
 		}
 		u.checkPlayerYaku(g)
 	}
@@ -1739,7 +1678,7 @@ func (u *UI) onDrawResult(g *gocui.Gui) error {
 func (u *UI) onSelectFieldForDraw(g *gocui.Gui) error {
 	chosen := u.matchingCards[u.fieldCursor]
 	captured := u.game.PlayDrawnCard(u.drawnCard, &chosen, true)
-	u.addLog(fmt.Sprintf("獲得: %s", capturedNames(captured)))
+	u.addLog(trf("獲得: %s", capturedNames(captured)))
 	u.checkPlayerYaku(g)
 	return nil
 }
@@ -1748,13 +1687,13 @@ func (u *UI) checkPlayerYaku(g *gocui.Gui) {
 	newYaku := u.game.CheckNewYaku(true)
 	if len(newYaku) > 0 {
 		for _, y := range newYaku {
-			u.addLog(fmt.Sprintf("* %s (%d文) 成立！", y.Name, y.Points))
+			u.addLog(trf("* %s (%d文) 成立！", yakuTitle(y.Name), y.Points))
 		}
 		// 手札が0枚ならこいこいできないので自動的に勝負
 		if len(u.game.PlayerHand) == 0 {
 			finalScore := u.game.CalcFinalScore(true)
 			u.game.PlayerScore += finalScore
-			u.addLog(fmt.Sprintf("手札なし → 自動的に勝負！ %d文獲得！", finalScore))
+			u.addLog(trf("手札なし → 自動的に勝負！ %d文獲得！", finalScore))
 			u.game.NextParentIsPlayer = true
 			u.finishRound(g, fmt.Sprintf("あなたの勝ち！ %d文獲得", finalScore))
 			return
@@ -1769,14 +1708,14 @@ func (u *UI) checkPlayerYaku(g *gocui.Gui) {
 
 func (u *UI) onKoiKoiDecision(g *gocui.Gui) error {
 	if u.koikoiCursor == 0 {
-		u.addLog("こいこい！")
+		u.addLog(tr("こいこい！"))
 		u.game.PlayerKoiKoi = true
 		u.game.UpdatePrevYaku(true)
 		u.endPlayerTurn(g)
 	} else {
 		finalScore := u.game.CalcFinalScore(true)
 		u.game.PlayerScore += finalScore
-		u.addLog(fmt.Sprintf("勝負！ %d文獲得！", finalScore))
+		u.addLog(trf("勝負！ %d文獲得！", finalScore))
 		u.game.NextParentIsPlayer = true
 		u.finishRound(g, fmt.Sprintf("あなたの勝ち！ %d文獲得", finalScore))
 	}
@@ -1786,7 +1725,7 @@ func (u *UI) onKoiKoiDecision(g *gocui.Gui) error {
 func (u *UI) endPlayerTurn(g *gocui.Gui) {
 	u.game.IsPlayerTurn = false
 	if u.game.IsRoundOver() {
-		u.addLog("手札が尽きました。引き分けです。")
+		u.addLog(tr("手札が尽きました。引き分けです。"))
 		u.finishRound(g, "引き分け")
 		return
 	}
@@ -1809,13 +1748,13 @@ func (u *UI) finishRound(_ *gocui.Gui, result string) {
 		default:
 			u.gameResult = msgDraw
 		}
-		u.addLog("--- ゲーム終了 ---")
+		u.addLog(tr("--- ゲーム終了 ---"))
 		// ゲーム終了時はセーブデータ削除
 		DeleteSave(u.savePath)
 	} else {
 		u.phase = PhaseRoundEnd
 		m := Month((u.game.Round - 1) % 12)
-		u.addLog(fmt.Sprintf("--- 次は%s ---", m.OldName()))
+		u.addLog(trf("--- 次は%s ---", m.OldName()))
 		u.autoSave()
 	}
 }
@@ -1823,7 +1762,7 @@ func (u *UI) finishRound(_ *gocui.Gui, result string) {
 func (u *UI) onNextRound(_ *gocui.Gui) error {
 	u.game.StartRound()
 	u.cursor = 0
-	u.addLog(fmt.Sprintf("--- %s 開始 ---", u.roundName()))
+	u.addLog(trf("--- %s 開始 ---", u.roundName()))
 	if u.game.IsPlayerTurn {
 		u.phase = PhasePlayerSelectHand
 	} else {
@@ -1839,7 +1778,7 @@ func (u *UI) onGameEndDecision(_ *gocui.Gui) error {
 	}
 	// 1月から再スタート
 	u.game = NewGame(u.game.MaxRounds)
-	u.addLog("--- 1月から再スタート ---")
+	u.addLog(tr("--- 1月から再スタート ---"))
 	u.cursor = 0
 	u.phase = PhaseParentDetermination
 	u.parentDetStep = 0
@@ -1937,6 +1876,9 @@ func (u *UI) doCPUTurn(g *gocui.Gui) {
 	time.Sleep(800 * time.Millisecond)
 
 	g.Update(func(g *gocui.Gui) error {
+		if u.phase != PhaseCPUTurn {
+			return nil // その間に新しいゲームが始まった
+		}
 		return u.executeCPUTurn(g)
 	})
 }
@@ -1945,7 +1887,7 @@ func (u *UI) onCPUKoiKoiOK(_ *gocui.Gui) error {
 	u.cpuKoiKoiYaku = nil
 	u.game.IsPlayerTurn = true
 	if u.game.IsRoundOver() {
-		u.addLog("手札が尽きました。引き分けです。")
+		u.addLog(tr("手札が尽きました。引き分けです。"))
 		u.finishRound(nil, "引き分け")
 		return nil
 	}
@@ -1963,9 +1905,9 @@ func (u *UI) executeCPUTurn(g *gocui.Gui) error {
 	handCard, fieldChoice := CPUChooseHandCard(u.game, u.difficulty)
 	captured := u.game.PlayCard(handCard, fieldChoice, false)
 	if len(captured) > 0 {
-		u.addLog(fmt.Sprintf("CPU: %s -> 獲得: %s", handCard.Name, capturedNames(captured)))
+		u.addLog(trf("CPU: %s -> 獲得: %s", handCard.DisplayFull(), capturedNames(captured)))
 	} else {
-		u.addLog(fmt.Sprintf("CPU: %sを場に出した", handCard.Name))
+		u.addLog(trf("CPU: %sを場に出した", handCard.DisplayFull()))
 	}
 
 	drawn, ok := u.game.DrawFromDeck()
@@ -1974,19 +1916,19 @@ func (u *UI) executeCPUTurn(g *gocui.Gui) error {
 		drawnFieldChoice := CPUChooseFieldCard(drawnMatches)
 		drawnCaptured := u.game.PlayDrawnCard(drawn, drawnFieldChoice, false)
 		if len(drawnCaptured) > 0 {
-			u.addLog(fmt.Sprintf("CPU山札: %s -> 獲得: %s", drawn.Name, capturedNames(drawnCaptured)))
+			u.addLog(trf("CPU山札: %s -> 獲得: %s", drawn.DisplayFull(), capturedNames(drawnCaptured)))
 		} else {
-			u.addLog(fmt.Sprintf("CPU山札: %s -> 場へ", drawn.Name))
+			u.addLog(trf("CPU山札: %s -> 場へ", drawn.DisplayFull()))
 		}
 	}
 
 	newYaku := u.game.CheckNewYaku(false)
 	if len(newYaku) > 0 {
 		for _, y := range newYaku {
-			u.addLog(fmt.Sprintf("CPU * %s (%d文)", y.Name, y.Points))
+			u.addLog(trf("CPU * %s (%d文)", yakuTitle(y.Name), y.Points))
 		}
 		if len(u.game.CPUHand) > 0 && CPUDecideKoiKoi(u.game, CheckYaku(u.game.CPUCaptured), u.difficulty) {
-			u.addLog("CPU: こいこい！")
+			u.addLog(tr("CPU: こいこい！"))
 			u.game.CPUKoiKoi = true
 			u.game.UpdatePrevYaku(false)
 			u.cpuKoiKoiYaku = newYaku
@@ -1995,7 +1937,7 @@ func (u *UI) executeCPUTurn(g *gocui.Gui) error {
 		} else {
 			finalScore := u.game.CalcFinalScore(false)
 			u.game.CPUScore += finalScore
-			u.addLog(fmt.Sprintf("CPU: 勝負！ %d文獲得", finalScore))
+			u.addLog(trf("CPU: 勝負！ %d文獲得", finalScore))
 			u.game.NextParentIsPlayer = false
 			u.finishRound(g, fmt.Sprintf("CPUの勝ち！ %d文獲得", finalScore))
 			return nil
@@ -2004,7 +1946,7 @@ func (u *UI) executeCPUTurn(g *gocui.Gui) error {
 
 	u.game.IsPlayerTurn = true
 	if u.game.IsRoundOver() {
-		u.addLog("手札が尽きました。引き分けです。")
+		u.addLog(tr("手札が尽きました。引き分けです。"))
 		u.finishRound(g, "引き分け")
 		return nil
 	}
@@ -2016,12 +1958,25 @@ func (u *UI) executeCPUTurn(g *gocui.Gui) error {
 func capturedNames(cards []Card) string {
 	names := make([]string, 0, len(cards))
 	for _, c := range cards {
-		names = append(names, c.Name)
+		names = append(names, c.DisplayFull())
 	}
 	return strings.Join(names, ", ")
 }
 
 // ---- マウスクリックハンドラ ----
+
+// covered: 別のウィンドウが上に開いている間、下のダイアログはクリックを受けない
+func (u *UI) covered() bool {
+	return u.showQuitConf || u.showOptions || u.showOptConf || u.showLog || u.showHelp
+}
+
+// handleHelpClick は右半分のクリックで次、左半分で前のページへ
+func (u *UI) handleHelpClick(g *gocui.Gui, v *gocui.View) error {
+	if x, _ := v.Cursor(); x < helpW/2 {
+		return u.handleLeft(g, v)
+	}
+	return u.handleRight(g, v)
+}
 
 func (u *UI) handleHandClick(g *gocui.Gui, v *gocui.View) error {
 	if u.showQuitConf || u.showOptions || u.showOptConf || u.showLog || u.showHelp {
@@ -2033,7 +1988,7 @@ func (u *UI) handleHandClick(g *gocui.Gui, v *gocui.View) error {
 	_, cy := v.Cursor()
 	_, oy := v.Origin()
 	// 行番号はビュー内の相対位置（空行を考慮: 1行目は空行）
-	clickedLine := cy + oy - 1 // 空行分を引く
+	clickedLine := cy + oy - u.table.handPad
 	if clickedLine >= 0 && clickedLine < len(u.game.PlayerHand) {
 		u.cursor = clickedLine
 		return u.onSelectHand(g)
@@ -2050,19 +2005,16 @@ func (u *UI) handleFieldClick(g *gocui.Gui, v *gocui.View) error {
 	}
 	cx, _ := v.Cursor()
 	ox, _ := v.Origin()
-	clickX := cx + ox - 1 // 先頭スペース分を引く
+	_, cy := v.Cursor()
+	_, oy := v.Origin()
+	clickX, clickY := cx+ox, cy+oy-u.table.fieldPad
 
-	// 各場札の位置を計算して、クリック位置からどの札かを特定
-	pos := 0
 	clickedFieldIdx := -1
-	for i, c := range u.game.Field {
-		label := cardLabel(c)
-		labelW := cellWidth(label)
-		if clickX >= pos && clickX < pos+labelW {
+	for i, s := range fieldSlots(u.game.Field, u.table.leftW-1) {
+		if clickY == s.row && clickX >= s.col && clickX < s.col+s.w {
 			clickedFieldIdx = i
 			break
 		}
-		pos += labelW + 1 // 札の幅 + スペース
 	}
 
 	if clickedFieldIdx < 0 {
@@ -2084,23 +2036,26 @@ func (u *UI) handleFieldClick(g *gocui.Gui, v *gocui.View) error {
 }
 
 func (u *UI) handleKoiKoiClick(g *gocui.Gui, v *gocui.View) error {
+	if u.covered() {
+		return nil
+	}
 	_, cy := v.Cursor()
 	_, oy := v.Origin()
 	clickedLine := cy + oy
 
 	// ボタン行をクリックしたか確認
 	yakuCount := len(u.newYaku)
-	buttonLine := 7 + yakuCount // header + yakus + total + spacing
+	buttonLine := 6 + yakuCount // header + yakus + total + spacing
 
 	if clickedLine == buttonLine {
 		cx, _ := v.Cursor()
 		ox, _ := v.Origin()
 		clickX := cx + ox
-		innerW := 42
-		btnW := cellWidth(" こいこい（続行） ") + 2 + cellWidth(" 勝負（得点確定） ")
+		innerW := popW(42)
+		btnW := cellWidth(tr(" こいこい（続行） ")) + 2 + cellWidth(tr(" 勝負（得点確定） "))
 		btnPad := max((innerW-btnW)/2, 0)
 
-		koikoiEnd := btnPad + cellWidth(" こいこい（続行） ")
+		koikoiEnd := btnPad + cellWidth(tr(" こいこい（続行） "))
 		if clickX >= btnPad && clickX < koikoiEnd {
 			u.koikoiCursor = 0
 			return u.onKoiKoiDecision(g)
@@ -2115,18 +2070,30 @@ func (u *UI) handleKoiKoiClick(g *gocui.Gui, v *gocui.View) error {
 }
 
 func (u *UI) handleParentDetClick(g *gocui.Gui, _ *gocui.View) error {
+	if u.covered() {
+		return nil
+	}
 	return u.onParentDeterminationOK(g)
 }
 
 func (u *UI) handleCPUKoiKoiClick(g *gocui.Gui, _ *gocui.View) error {
+	if u.covered() {
+		return nil
+	}
 	return u.onCPUKoiKoiOK(g)
 }
 
 func (u *UI) handleRoundEndClick(g *gocui.Gui, _ *gocui.View) error {
+	if u.covered() {
+		return nil
+	}
 	return u.onNextRound(g)
 }
 
 func (u *UI) handleGameEndClick(g *gocui.Gui, v *gocui.View) error {
+	if u.covered() {
+		return nil
+	}
 	_, cy := v.Cursor()
 	_, oy := v.Origin()
 	clickedLine := cy + oy
@@ -2136,11 +2103,11 @@ func (u *UI) handleGameEndClick(g *gocui.Gui, v *gocui.View) error {
 		cx, _ := v.Cursor()
 		ox, _ := v.Origin()
 		clickX := cx + ox
-		innerW := 42
-		btnW := cellWidth(" 1月から ") + 4 + cellWidth(" 終了する ")
+		innerW := popW(42)
+		btnW := cellWidth(tr(" 1月から ")) + 4 + cellWidth(tr(" 終了する "))
 		btnPad := max((innerW-btnW)/2, 0)
 
-		restartEnd := btnPad + cellWidth(" 1月から ")
+		restartEnd := btnPad + cellWidth(tr(" 1月から "))
 		if clickX >= btnPad && clickX < restartEnd {
 			u.gameEndCursor = 0
 			return u.onGameEndDecision(g)
@@ -2154,21 +2121,23 @@ func (u *UI) handleGameEndClick(g *gocui.Gui, v *gocui.View) error {
 	return nil
 }
 
+// 確認ダイアログのボタン行（0から数えて）
+const confButtonLine = 4
+
 func (u *UI) handleQuitConfClick(g *gocui.Gui, v *gocui.View) error {
 	_, cy := v.Cursor()
 	_, oy := v.Origin()
 	clickedLine := cy + oy
 
-	// ボタン行は5行目
-	if clickedLine == 5 {
+	if clickedLine == confButtonLine {
 		cx, _ := v.Cursor()
 		ox, _ := v.Origin()
 		clickX := cx + ox
-		innerW := 44
-		btnW := cellWidth(" はい ") + 4 + cellWidth(" いいえ ")
+		innerW := popW(44)
+		btnW := cellWidth(tr(" はい ")) + 4 + cellWidth(tr(" いいえ "))
 		btnPad := max((innerW-btnW)/2, 0)
 
-		yesEnd := btnPad + cellWidth(" はい ")
+		yesEnd := btnPad + cellWidth(tr(" はい "))
 		if clickX >= btnPad && clickX < yesEnd {
 			u.quitCursor = 0
 			return u.handleEnter(g, nil)
@@ -2194,7 +2163,7 @@ func (u *UI) handleOptionsClick(g *gocui.Gui, v *gocui.View) error {
 		ox, _ := v.Origin()
 		clickX := cx + ox
 		// ◀ または ▶ をクリックで値変更
-		if clickX < 21 {
+		if clickX < arrowSplit(u.roundsLabel()) {
 			// 左側 → 減らす
 			for i, r := range roundsOptions {
 				if r == u.optRounds && i > 0 {
@@ -2216,7 +2185,7 @@ func (u *UI) handleOptionsClick(g *gocui.Gui, v *gocui.View) error {
 		cx, _ := v.Cursor()
 		ox, _ := v.Origin()
 		clickX := cx + ox
-		if clickX < 21 {
+		if clickX < arrowSplit(u.levelLabel()) {
 			for i, d := range diffOptions {
 				if d == u.optDifficulty && i > 0 {
 					u.optDifficulty = diffOptions[i-1]
@@ -2231,14 +2200,21 @@ func (u *UI) handleOptionsClick(g *gocui.Gui, v *gocui.View) error {
 				}
 			}
 		}
+	case 7: // 言語行
+		u.optCursor = 3
+		if lang == langEN {
+			u.setLang(langJA)
+		} else {
+			u.setLang(langEN)
+		}
 	case 5: // ボタン行
 		u.optCursor = 2
 		cx, _ := v.Cursor()
 		ox, _ := v.Origin()
 		clickX := cx + ox
-		innerW := 42
-		cancelW := cellWidth(labelCancel)
-		applyW := cellWidth(labelApply)
+		innerW := popW(42)
+		cancelW := cellWidth(tr(labelCancel))
+		applyW := cellWidth(tr(labelApply))
 		btnW := cancelW + 4 + applyW
 		btnPad := max((innerW-btnW)/2, 0)
 
@@ -2256,21 +2232,35 @@ func (u *UI) handleOptionsClick(g *gocui.Gui, v *gocui.View) error {
 	return nil
 }
 
+func (u *UI) roundsLabel() string {
+	return trf("ラウンド数:  ◀ %d ▶", u.optRounds)
+}
+
+func (u *UI) levelLabel() string {
+	return trf("CPU難易度:   ◀ %s ▶", u.optDifficulty.Label())
+}
+
+// arrowSplit は設定行の ◀ と ▶ の中間の桁。左側のクリックで減らし、右側で増やす
+func arrowSplit(label string) int {
+	pad := (popW(42) - cellWidth(label)) / 2
+	before, value, _ := strings.Cut(label, "◀")
+	return pad + cellWidth(before) + (cellWidth(value)+1)/2
+}
+
 func (u *UI) handleOptConfClick(g *gocui.Gui, v *gocui.View) error {
 	_, cy := v.Cursor()
 	_, oy := v.Origin()
 	clickedLine := cy + oy
 
-	// ボタン行は5行目
-	if clickedLine == 5 {
+	if clickedLine == confButtonLine {
 		cx, _ := v.Cursor()
 		ox, _ := v.Origin()
 		clickX := cx + ox
-		innerW := 44
-		btnW := cellWidth(" はい ") + 4 + cellWidth(" いいえ ")
+		innerW := popW(44)
+		btnW := cellWidth(tr(" はい ")) + 4 + cellWidth(tr(" いいえ "))
 		btnPad := max((innerW-btnW)/2, 0)
 
-		yesEnd := btnPad + cellWidth(" はい ")
+		yesEnd := btnPad + cellWidth(tr(" はい "))
 		if clickX >= btnPad && clickX < yesEnd {
 			u.optConfCursor = 0
 			return u.handleEnter(g, nil)

@@ -160,21 +160,21 @@ func TestCapturedNames(t *testing.T) {
 
 func TestCountCapturedGroups(t *testing.T) {
 	// 空
-	n := countCapturedGroups(nil)
+	n := len(capturedLines(nil, 200, 0))
 	if n != 1 {
 		t.Errorf("countCapturedGroups(nil) = %d, want 1", n)
 	}
 
 	// 光のみ
 	cards := cardsFromIDList(0, 8, 28)
-	n = countCapturedGroups(cards)
+	n = len(capturedLines(cards, 200, 0))
 	if n != 2 {
 		t.Errorf("countCapturedGroups(光3枚) = %d, want 2", n)
 	}
 
 	// 複数種類
 	cards = cardsFromIDList(0, 4, 1, 2)
-	n = countCapturedGroups(cards)
+	n = len(capturedLines(cards, 200, 0))
 	if n != 4 {
 		t.Errorf("countCapturedGroups(全種類) = %d, want 4", n)
 	}
@@ -918,9 +918,10 @@ func TestHandleDownOptions(t *testing.T) {
 	if u.optCursor != 2 {
 		t.Errorf("optCursor = %d, want 2", u.optCursor)
 	}
+	u.handleDown(nil, nil) // 言語
 	u.handleDown(nil, nil)
-	if u.optCursor != 2 {
-		t.Error("optCursor should not exceed 2")
+	if u.optCursor != 3 {
+		t.Error("optCursor should not exceed 3")
 	}
 }
 
@@ -2238,17 +2239,17 @@ func TestWriteCapturedDetail(t *testing.T) {
 	}
 
 	// 空
-	writeCapturedDetail(v, nil)
+	writePanel(v, capturedLines(nil, 60, 0), 1)
 
 	// 役あり
 	v.Clear()
 	cards := cardsFromIDList(0, 8, 28, 4, 1, 2)
-	writeCapturedDetail(v, cards)
+	writePanel(v, capturedLines(cards, 60, 0), 1)
 
 	// 役なし、カードあり
 	v.Clear()
 	cards = cardsFromIDList(2, 3)
-	writeCapturedDetail(v, cards)
+	writePanel(v, capturedLines(cards, 60, 0), 1)
 }
 
 func TestSetOverlayTitle(t *testing.T) {
@@ -2282,14 +2283,14 @@ func setGUIMaxX(g *gocui.Gui, v int) {
 	*(*int)(unsafe.Pointer(field.UnsafeAddr())) = v
 }
 
-func TestLayoutErrorSmallScreen(t *testing.T) {
+func TestLayoutSmallScreen(t *testing.T) {
 	u, g := newTestUIWithGUI(t)
-	// maxX を -1 にして SetView の x0 >= x1 エラーを発生させる
 	setGUIMaxX(g, -1)
-
-	err := u.layout(g)
-	if err == nil {
-		t.Error("layout should return error when screen width is invalid")
+	if err := u.layout(g); err != nil {
+		t.Fatalf("layout error: %v", err)
+	}
+	if v, _ := g.View("small"); v == nil || !u.tooSmall {
+		t.Error("a window that is too small should say so")
 	}
 }
 

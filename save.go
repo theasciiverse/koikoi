@@ -23,6 +23,15 @@ type SaveData struct {
 	NextParentIsPlayer bool       `json:"next_parent_is_player"`
 	Difficulty         Difficulty `json:"difficulty"`
 	LogLines           []string   `json:"log_lines"`
+
+	// Asciiverse: see resume.go
+	Lang        string `json:"lang,omitempty"`
+	Phase       string `json:"phase,omitempty"`
+	DrawnID     int    `json:"drawn_id,omitempty"`
+	RoundResult string `json:"round_result,omitempty"`
+	PlayerPrev  []Yaku `json:"player_prev_yaku,omitempty"`
+	CPUPrev     []Yaku `json:"cpu_prev_yaku,omitempty"`
+	CPUNewYaku  []Yaku `json:"cpu_new_yaku,omitempty"`
 }
 
 func cardIDsFromSlice(cards []Card) []int {

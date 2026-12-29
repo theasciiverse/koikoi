@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 )
 
@@ -25,15 +24,16 @@ var difficultyLabels = map[Difficulty]string{
 
 func (d Difficulty) Label() string {
 	if l, ok := difficultyLabels[d]; ok {
-		return l
+		return tr(l)
 	}
-	return difficultyLabelNormal
+	return tr(difficultyLabelNormal)
 }
 
 // Settings ゲーム設定
 type Settings struct {
 	Rounds     int        `json:"rounds"`
 	Difficulty Difficulty `json:"difficulty"`
+	Lang       string     `json:"lang,omitempty"`
 }
 
 func DefaultSettings() Settings {
@@ -41,11 +41,6 @@ func DefaultSettings() Settings {
 		Rounds:     12,
 		Difficulty: DifficultyNormal,
 	}
-}
-
-func DefaultBaseDir() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".koikoi")
 }
 
 func LoadSettings(path string) (Settings, error) {

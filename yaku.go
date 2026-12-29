@@ -182,9 +182,10 @@ func CheckReach(captured, opponentCaptured []Card) []YakuReach {
 	if !hasYaku(yakuAmeSikou) && !hasYaku(yakuSikou) && !hasYaku(yakuGokou) {
 		if hasYanagi && hikariNoYanagi == 2 {
 			// 柳あり + 柳以外2枚 → 柳以外の光あと1枚
-			m := missingCards(noYanagiHikari, hikariIDs)
-			reaches = append(reaches, YakuReach{yakuAmeSikou, m})
-		} else if !hasYanagi && hikariNoYanagi == 3 {
+			if m := missingCards(noYanagiHikari, hikariIDs); len(m) > 0 {
+				reaches = append(reaches, YakuReach{yakuAmeSikou, m})
+			}
+		} else if !hasYanagi && hikariNoYanagi == 3 && !contains(opponentIDs, 40) {
 			// 三光成立中 → 柳を取れば雨四光
 			reaches = append(reaches, YakuReach{yakuAmeSikou, []Card{AllCards[40]}})
 		}
@@ -192,8 +193,9 @@ func CheckReach(captured, opponentCaptured []Card) []YakuReach {
 
 	// 三光リーチ (柳以外の光2枚、柳なし)
 	if !hasYaku(yakuSankou) && !hasYaku(yakuAmeSikou) && !hasYaku(yakuSikou) && !hasYaku(yakuGokou) && hikariNoYanagi == 2 && !hasYanagi {
-		m := missingCards(noYanagiHikari, hikariIDs)
-		reaches = append(reaches, YakuReach{yakuSankou, m})
+		if m := missingCards(noYanagiHikari, hikariIDs); len(m) > 0 {
+			reaches = append(reaches, YakuReach{yakuSankou, m})
+		}
 	}
 
 	// --- 猪鹿蝶 ---

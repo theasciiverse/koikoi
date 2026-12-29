@@ -817,7 +817,7 @@ func TestHandleKoiKoiClickKoiKoiButton(t *testing.T) {
 	}
 
 	// ボタン行でこいこいボタンの位置をクリック
-	buttonLine := 7 + len(u.newYaku)
+	buttonLine := 6 + len(u.newYaku)
 	// こいこいボタンは左寄り
 	innerW := 42
 	btnW := cellWidth(" こいこい（続行） ") + 2 + cellWidth(" 勝負（得点確定） ")
@@ -856,7 +856,7 @@ func TestHandleKoiKoiClickShoubuButton(t *testing.T) {
 		t.Skip("koikoi view not created")
 	}
 
-	buttonLine := 7 + len(u.newYaku)
+	buttonLine := 6 + len(u.newYaku)
 	// 勝負ボタンは右寄り - innerW の右端近く
 	v.SetCursor(35, buttonLine)
 	cx, cy := v.Cursor()
@@ -890,7 +890,7 @@ func TestHandleKoiKoiClickBetweenButtons(t *testing.T) {
 		t.Skip("koikoi view not created")
 	}
 
-	buttonLine := 7 + len(u.newYaku)
+	buttonLine := 6 + len(u.newYaku)
 	// ボタンとボタンの間（どちらにもヒットしない位置）
 	innerW := 42
 	btnW := cellWidth(" こいこい（続行） ") + 2 + cellWidth(" 勝負（得点確定） ")
@@ -1034,10 +1034,10 @@ func TestHandleQuitConfClickYesButton(t *testing.T) {
 	btnPad := (innerW - btnW) / 2
 	yesMid := btnPad + cellWidth(" はい ")/2
 
-	v.SetCursor(yesMid, 5)
+	v.SetCursor(yesMid, 4)
 	cx, cy := v.Cursor()
-	if cy != 5 || cx != yesMid {
-		t.Skipf("SetCursor not working (got %d,%d, want %d,5)", cx, cy, yesMid)
+	if cy != 4 || cx != yesMid {
+		t.Skipf("SetCursor not working (got %d,%d, want %d,4)", cx, cy, yesMid)
 	}
 
 	err := u.handleQuitConfClick(g, v)
@@ -1061,9 +1061,9 @@ func TestHandleQuitConfClickNoButton(t *testing.T) {
 	}
 
 	// 「いいえ」ボタンは右寄り
-	v.SetCursor(35, 5)
+	v.SetCursor(35, 4)
 	cx, cy := v.Cursor()
-	if cy != 5 || cx != 35 {
+	if cy != 4 || cx != 35 {
 		t.Skipf("SetCursor not working (got %d,%d)", cx, cy)
 	}
 
@@ -1098,7 +1098,7 @@ func TestHandleQuitConfClickBetweenButtons(t *testing.T) {
 	yesEnd := btnPad + cellWidth(" はい ")
 	betweenPos := yesEnd + 2
 
-	v.SetCursor(betweenPos, 5)
+	v.SetCursor(betweenPos, 4)
 
 	if err := u.handleQuitConfClick(g, v); err != nil {
 		t.Fatalf("handleQuitConfClick error: %v", err)
@@ -1135,10 +1135,10 @@ func TestHandleOptConfClickYesButton(t *testing.T) {
 	btnPad := (innerW - btnW) / 2
 	yesMid := btnPad + cellWidth(" はい ")/2
 
-	v.SetCursor(yesMid, 5)
+	v.SetCursor(yesMid, 4)
 	cx, cy := v.Cursor()
-	if cy != 5 || cx != yesMid {
-		t.Skipf("SetCursor not working (got %d,%d, want %d,5)", cx, cy, yesMid)
+	if cy != 4 || cx != yesMid {
+		t.Skipf("SetCursor not working (got %d,%d, want %d,4)", cx, cy, yesMid)
 	}
 
 	if err := u.handleOptConfClick(g, v); err != nil {
@@ -1169,9 +1169,9 @@ func TestHandleOptConfClickNoButton(t *testing.T) {
 	}
 
 	// 「いいえ」ボタンは右寄り
-	v.SetCursor(35, 5)
+	v.SetCursor(35, 4)
 	cx, cy := v.Cursor()
-	if cy != 5 || cx != 35 {
+	if cy != 4 || cx != 35 {
 		t.Skipf("SetCursor not working (got %d,%d)", cx, cy)
 	}
 
@@ -1210,7 +1210,7 @@ func TestHandleOptConfClickBetweenButtons(t *testing.T) {
 	yesEnd := btnPad + cellWidth(" はい ")
 	betweenPos := yesEnd + 2
 
-	v.SetCursor(betweenPos, 5)
+	v.SetCursor(betweenPos, 4)
 
 	if err := u.handleOptConfClick(g, v); err != nil {
 		t.Fatalf("handleOptConfClick error: %v", err)

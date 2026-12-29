@@ -34,9 +34,10 @@ func TestDefaultSettings(t *testing.T) {
 }
 
 func TestDefaultBaseDir(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
 	dir := DefaultBaseDir()
-	home, _ := os.UserHomeDir()
-	expected := filepath.Join(home, ".koikoi")
+	expected := filepath.Join(state, "koikoi")
 	if dir != expected {
 		t.Errorf("DefaultBaseDir() = %q, want %q", dir, expected)
 	}

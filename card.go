@@ -47,11 +47,11 @@ var oldMonthNames = [12]string{
 }
 
 func (m Month) String() string {
-	return monthNames[m]
+	return tr(monthNames[m])
 }
 
 func (m Month) OldName() string {
-	return oldMonthNames[m]
+	return tr(oldMonthNames[m])
 }
 
 var typeSymbols = map[CardType]string{
@@ -127,11 +127,14 @@ var AllCards = []Card{
 
 // DisplayCard 札の表示用文字列
 func (c Card) Display() string {
+	if inEnglish() {
+		return "[" + monthShort[c.Month] + " " + c.Month.String() + ":" + typeLetters[c.Type] + "]"
+	}
 	sym := typeSymbols[c.Type]
 	return "[" + c.Month.String() + ":" + sym + "]"
 }
 
 // DisplayFull 札の詳細表示
 func (c Card) DisplayFull() string {
-	return c.Name
+	return tr(c.Name)
 }
